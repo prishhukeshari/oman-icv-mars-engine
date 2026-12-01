@@ -4,6 +4,14 @@ import streamlit as st
 from generate_sample_data import create_sample_files
 from icv_engine import analyze_icv_compliance
 from exporter import generate_mars_excel_report
+from file_mapper import (
+    HR_ALIASES,
+    PROC_ALIASES,
+    smart_read_excel,
+    auto_guess_mapping,
+    normalize_hr_dataframe,
+    normalize_proc_dataframe,
+)
 
 st.set_page_config(page_title="Oman Oil & Gas ICV / MARS Compliance Engine", layout="wide")
 
@@ -24,17 +32,42 @@ st.sidebar.subheader("📂 Upload Contractor Q3 Ledgers")
 hr_file = st.sidebar.file_uploader("1. HR Payroll & Timesheet (.xlsx)", type=["xlsx"])
 proc_file = st.sidebar.file_uploader("2. Procurement & Subcontracting (.xlsx)", type=["xlsx"])
 
-# Load uploaded or sample data
+# Load uploaded (with smart auto-mapping) or sample data
 if hr_file and proc_file:
-    hr_df = pd.read_excel(hr_file)
-    proc_df = pd.read_excel(proc_file)
-    st.info("✅ Running compliance audit on uploaded contractor files.")
+    raw_hr = smart_read_excel(hr_file)
+    raw_proc = smart_read_excel(proc_file)
+
+    hr_guess = auto_guess_mapping(list(raw_hr.columns), HR_ALIASES)
+    proc_guess = auto_guess_mapping(list(raw_proc.columns), PROC_ALIASES)
+
+    with st.expander("🧭 Smart Column Auto-Mapper (Verify or Adjust ERP Headers)", expanded=False):
+        m_col1, m_col2 = st.columns(2)
+        hr_options = ["(Not in file)"] + list(raw_hr.columns)
+        proc_options = ["(Not in file)"] + list(raw_proc.columns)
+
+        hr_mapping = {}
+        with m_col1:
+            st.markdown("**HR Payroll Columns**")
+            for field in HR_ALIASES.keys():
+                default_idx = hr_options.index(hr_guess[field]) if hr_guess[field] in hr_options else 0
+                hr_mapping[field] = st.selectbox(f"HR → {field}", hr_options, index=default_idx, key=f"hr_{field}")
+
+        proc_mapping = {}
+        with m_col2:
+            st.markdown("**Procurement Ledger Columns**")
+            for field in PROC_ALIASES.keys():
+                default_idx = proc_options.index(proc_guess[field]) if proc_guess[field] in proc_options else 0
+                proc_mapping[field] = st.selectbox(f"Proc → {field}", proc_options, index=default_idx, key=f"proc_{field}")
+
+    hr_df = normalize_hr_dataframe(raw_hr, hr_mapping)
+    proc_df = normalize_proc_dataframe(raw_proc, proc_mapping)
+    st.success("✅ Auto-mapped & standardized real Omani contractor Excel sheets!")
 else:
     if not os.path.exists("sample_data/hr_payroll_q3.xlsx"):
         create_sample_files()
     hr_df = pd.read_excel("sample_data/hr_payroll_q3.xlsx")
     proc_df = pd.read_excel("sample_data/procurement_ledger_q3.xlsx")
-    st.warning("ℹ️ Showing Demo Data for an Omani Oilfield Contractor (Upload your own Excel files in the sidebar anytime).")
+    st.warning("ℹ️ Showing Demo Data for an Omani Oilfield Contractor (Upload messy SAP/Oracle/Tally Excel files in the sidebar anytime).")
 
 metrics, flags_df, tier_summary, clean_hr, clean_proc = analyze_icv_compliance(
     hr_df=hr_df,
