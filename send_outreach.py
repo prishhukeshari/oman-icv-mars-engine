@@ -9,13 +9,19 @@ from email.message import EmailMessage
 CSV_FILE = "oman_contractors.csv"
 LIVE_APP_URL = "https://oman-icv-mars-engine-u5pr34zr95tdkenmfmimby.streamlit.app"
 SENDER_NAME = "Priyansh"
-DAILY_LIMIT = 20  # Safe daily limit (after 5 days you can raise to 35-40)
+MIN_DAILY_EMAILS = 5
+MAX_DAILY_EMAILS = 7
+GAP_SECONDS_MIN = 175  # ~3 minutes (2 min 55 sec)
+GAP_SECONDS_MAX = 195  # ~3 minutes (3 min 15 sec)
 
 
-def is_oman_weekend() -> bool:
-    # Oman Time = UTC + 4 | Working week: Sunday (6) to Thursday (3)
-    oman_now = datetime.now(timezone.utc) + timedelta(hours=4)
-    # Python weekday(): Monday=0 ... Friday=4, Saturday=5, Sunday=6
+def get_oman_now() -> datetime:
+    # Oman Standard Time = UTC + 4
+    return datetime.now(timezone.utc) + timedelta(hours=4)
+
+
+def is_oman_weekend(oman_now: datetime) -> bool:
+    # Oman working week: Sunday (6) to Thursday (3) | Weekend: Friday (4), Saturday (5)
     return oman_now.weekday() in (4, 5)
 
 
@@ -48,6 +54,14 @@ ICV & MARS Compliance Desk
     return msg
 
 
+def save_csv(rows: list[dict]):
+    fieldnames = ["Company_Name", "Contact_Name", "Email", "Website", "Status", "Sent_At"]
+    with open(CSV_FILE, mode="w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def main():
     gmail_user = os.environ.get("GMAIL_USER", "").strip()
     gmail_pass = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
@@ -55,7 +69,8 @@ def main():
     if not gmail_user or not gmail_pass:
         raise ValueError("Missing GMAIL_USER or GMAIL_APP_PASSWORD in GitHub Secrets!")
 
-    if is_oman_weekend():
+    oman_now = get_oman_now()
+    if is_oman_weekend(oman_now):
         print("Oman weekend (Friday/Saturday) — skipping today's outreach batch.")
         return
 
@@ -70,44 +85,58 @@ def main():
         print("No leads in CSV yet.")
         return
 
-    sent_today = 0
-    oman_time_str = (datetime.now(timezone.utc) + timedelta(hours=4)).strftime("%Y-%m-%d %H:%M GST")
+    # Safety Check: Count emails already sent today so re-running never exceeds 5-7/day
+    today_date = oman_now.strftime("%Y-%m-%d")
+    already_sent_today = sum(
+        1 for r in rows
+        if (r.get("Status") or "").strip() == "Sent"
+        and (r.get("Sent_At") or "").strip().startswith(today_date)
+    )
 
+    daily_limit = random.randint(MIN_DAILY_EMAILS, MAX_DAILY_EMAILS)
+    remaining_quota = max(0, daily_limit - already_sent_today)
+
+    if remaining_quota == 0:
+        print(f"Daily cap already reached ({already_sent_today} emails sent today on {today_date}). Stopping.")
+        return
+
+    pending_rows = [r for r in rows if (r.get("Status") or "").strip() == "Pending" and (r.get("Email") or "").strip()]
+    batch = pending_rows[:remaining_quota]
+
+    if not batch:
+        print("No Pending leads left in oman_contractors.csv.")
+        return
+
+    sent_now = 0
     with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
         server.login(gmail_user, gmail_pass)
 
-        for row in rows:
-            if sent_today >= DAILY_LIMIT:
-                break
-            if (row.get("Status") or "").strip() != "Pending":
-                continue
-
-            to_email = (row.get("Email") or "").strip()
+        for idx, row in enumerate(batch):
+            to_email = row["Email"].strip()
             company = (row.get("Company_Name") or "your team").strip()
             contact = (row.get("Contact_Name") or "ICV & Procurement Team").strip()
-
-            if not to_email:
-                continue
 
             try:
                 msg = build_email(to_email, company, contact, gmail_user)
                 server.send_message(msg)
                 row["Status"] = "Sent"
-                row["Sent_At"] = oman_time_str
-                sent_today += 1
-                print(f"[{sent_today}/{DAILY_LIMIT}] Sent to {company} ({to_email})")
-                time.sleep(random.randint(15, 25))  # Natural human delay
+                row["Sent_At"] = get_oman_now().strftime("%Y-%m-%d %H:%M GST")
+                sent_now += 1
+                save_csv(rows)
+                print(f"[{sent_now}/{len(batch)}] Sent to {company} ({to_email}) at {row['Sent_At']}")
+
+                # Wait ~3 minutes before next email (skip wait after the final email)
+                if idx < len(batch) - 1:
+                    wait_sec = random.randint(GAP_SECONDS_MIN, GAP_SECONDS_MAX)
+                    print(f"Waiting {wait_sec} seconds (~3 mins) before next email...")
+                    time.sleep(wait_sec)
+
             except Exception as e:
                 row["Status"] = f"Error: {str(e)[:40]}"
+                save_csv(rows)
                 print(f"Failed for {to_email}: {e}")
 
-    fieldnames = ["Company_Name", "Contact_Name", "Email", "Website", "Status", "Sent_At"]
-    with open(CSV_FILE, mode="w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
-
-    print(f"Batch complete. Total emails sent today: {sent_today}")
+    print(f"Batch complete. Sent {sent_now} emails today (Total today: {already_sent_today + sent_now}).")
 
 
 if __name__ == "__main__":
