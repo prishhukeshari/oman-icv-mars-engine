@@ -3,7 +3,7 @@ name: Daily Oman ICV Outreach Workflow
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 5 * * 0-4" # 05:00 UTC = 9:00 AM Oman Time (10:30 AM IST), Sunday to Thursday
+    - cron: "23 8 * * 0-4" # 05:00 UTC = 9:00 AM Oman Time (10:30 AM IST), Sunday to Thursday
 
 permissions:
   contents: write
